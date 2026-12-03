@@ -80,6 +80,7 @@ import { accessSync, constants, existsSync, mkdirSync, statSync, unlinkSync, rea
 import { createRequire } from "node:module";
 import { RemoteEmbedder, isRemoteEmbedModel, type RemoteEmbedOptions } from "./remote-embed.js";
 import { JevReranker, isJevModel, type JevRerankOptions } from "./jev.js";
+import { remoteEmbedFormat } from "./zexus-env.js";
 
 // =============================================================================
 // Embedding Formatting Functions
@@ -100,8 +101,10 @@ export function isQwen3EmbeddingModel(modelUri: string): boolean {
  */
 export function formatQueryForEmbedding(query: string, modelUri?: string): string {
   const uri = modelUri ?? resolveEmbedModel();
-  if (uri.startsWith("remote-openai:") || isRemoteEmbedModel(uri)) return query;
-  if (isQwen3EmbeddingModel(uri)) {
+  // QMD_EMBED_FORMAT=nomic: remote embeddings use the 2.5.x prefixes (Zexus fork).
+  const remote = uri.startsWith("remote-openai:") || isRemoteEmbedModel(uri);
+  if (remote && remoteEmbedFormat() === "raw") return query;
+  if (!remote && isQwen3EmbeddingModel(uri)) {
     return `Instruct: Retrieve relevant documents for the given query\nQuery: ${query}`;
   }
   return `task: search result | query: ${query}`;
@@ -114,8 +117,9 @@ export function formatQueryForEmbedding(query: string, modelUri?: string): strin
  */
 export function formatDocForEmbedding(text: string, title?: string, modelUri?: string): string {
   const uri = modelUri ?? resolveEmbedModel();
-  if (uri.startsWith("remote-openai:") || isRemoteEmbedModel(uri)) return title ? `${title}\n${text}` : text;
-  if (isQwen3EmbeddingModel(uri)) {
+  const remote = uri.startsWith("remote-openai:") || isRemoteEmbedModel(uri);
+  if (remote && remoteEmbedFormat() === "raw") return title ? `${title}\n${text}` : text;
+  if (!remote && isQwen3EmbeddingModel(uri)) {
     // Qwen3-Embedding: documents are raw text, no task prefix
     return title ? `${title}\n${text}` : text;
   }

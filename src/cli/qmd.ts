@@ -4224,6 +4224,11 @@ function collectEnvironmentOverrides(activeModels: { embed: string; generate: st
   add("QMD_EMBED_PARALLELISM", "overrides embedding parallel context count; too high can exhaust RAM/VRAM");
   add("QMD_EXPAND_CONTEXT_SIZE", "overrides query expansion context size; larger values use more memory");
   add("QMD_RERANK_CONTEXT_SIZE", "overrides reranker context size; larger values use more memory");
+  add("QMD_RERANK", "off/false/0 disables reranking everywhere (CLI, SDK, MCP, HTTP): results keep fused RRF order and no reranker is called or loaded");
+  add("QMD_EXPAND", "off/false/0 disables query expansion everywhere: plain queries run as lex + vec of the query itself and no generation model is loaded");
+  add("QMD_EMBED_CHUNK_CHARS", "remote embedding chunk size in characters (default 3600); part of the vector space id, so a change needs `qmd embed -f`");
+  add("QMD_EMBED_CHUNK_OVERLAP_CHARS", "remote embedding chunk overlap in characters (default 15% of the chunk size); part of the vector space id");
+  add("QMD_EMBED_FORMAT", "remote embedding text format: raw (default) or nomic (2.5.x prefixes); part of the vector space id");
   add("QMD_EMBED_CONTEXT_SIZE", "overrides embed context size; larger values use more memory");
   add("QMD_EDITOR_URI", "overrides clickable editor link template in terminal output");
   add("QMD_SKILLS_DIR", "overrides where qmd skills are discovered from");

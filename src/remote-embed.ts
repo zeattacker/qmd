@@ -1,6 +1,7 @@
 /** OpenAI-compatible embeddings selected explicitly by an http[s] API-base#model URI. */
 import { createHash } from "node:crypto";
 import { postModelJson } from "./remote-http.js";
+import { remoteSpaceFormatId } from "./zexus-env.js";
 
 export type RemoteEmbedOptions = {
   dimensions?: number;
@@ -57,7 +58,8 @@ export class RemoteEmbedder {
     const identity = JSON.stringify([
       this.endpoint.apiBase, this.endpoint.modelId,
       this.options.dimensions ?? "server-default", this.options.revision ?? "",
-      "raw-query/title-newline-document/char3600-overlap540/v1",
+      // Zexus fork: QMD_EMBED_FORMAT / QMD_EMBED_CHUNK_* (default = upstream string).
+      remoteSpaceFormatId(),
     ]);
     this.modelName = `remote-openai:${createHash("sha256").update(identity).digest("hex")}`;
   }

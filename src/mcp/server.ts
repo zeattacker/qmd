@@ -38,6 +38,7 @@ import {
 } from "../index.js";
 import { getConfigPath, loadConfig } from "../collections.js";
 import { DEFAULT_EMBED_MODEL_URI, DEFAULT_GENERATE_MODEL_URI, DEFAULT_RERANK_MODEL_URI } from "../llm.js";
+import { isExpandDisabled, isRerankDisabled } from "../zexus-env.js";
 import { decideLocalConfigGate, type SensitiveSnapshot } from "../trust.js";
 import { formatMetadataKeySummaries } from "../metadata-format.js";
 import { enableProductionMode } from "../store.js";
@@ -271,6 +272,9 @@ async function createMcpServer(store: QMDStore, inflight?: InflightGate): Promis
 
   // Pre-fetch default collection names for search tools
   const defaultCollectionNames = await store.getDefaultCollectionNames();
+  // Zexus fork: QMD_RERANK=off / QMD_EXPAND=off change the tool contract the agent reads.
+  const rerankDisabled = isRerankDisabled();
+  const expandDisabled = isExpandDisabled();
 
   // ---------------------------------------------------------------------------
   // Resource: qmd://{path} - read-only access to documents by path
@@ -399,8 +403,11 @@ Intent-aware lex (C++ performance, not sports):
       annotations: { readOnlyHint: true, openWorldHint: false },
       inputSchema: z.object({
         query: z.string().optional().describe(
-          "Plain-text query, auto-expanded by the SDK into lex/vec/hyde variants, fused via " +
-          "RRF and reranked. Recommended default for most searches. Mutually exclusive with 'searches'."
+          expandDisabled
+            ? "Plain-text query, searched as given (lex + vec, no expansion on this server) and fused via RRF. " +
+              "Mutually exclusive with 'searches'."
+            : "Plain-text query, auto-expanded by the SDK into lex/vec/hyde variants, fused via " +
+              "RRF and reranked. Recommended default for most searches. Mutually exclusive with 'searches'."
         ),
         searches: z.array(subSearchSchema).max(10).optional().describe(
           "Typed sub-queries to execute (lex/vec/hyde). First gets 2x weight. Use for precise " +
@@ -426,8 +433,10 @@ Intent-aware lex (C++ performance, not sports):
         intent: z.string().optional().describe(
           "Background context to disambiguate the query. Example: query='performance', intent='web page load times and Core Web Vitals'. Does not search on its own."
         ),
-        rerank: z.boolean().optional().default(true).describe(
-          "Rerank results using LLM (default: true). Set to false for faster results on CPU-only machines."
+        rerank: z.boolean().optional().default(!rerankDisabled).describe(
+          rerankDisabled
+            ? "Ignored: reranking is disabled on this server (QMD_RERANK=off); results keep fused RRF order."
+            : "Rerank results using LLM (default: true). Set to false for faster results on CPU-only machines."
         ),
       }),
     },
@@ -2406,6 +2415,8 @@ export async function startMcpHttpServer(
   const stop = teardown.stop;
 
   log(`QMD MCP server listening on http://${host}:${actualPort}/mcp`);
+  if (isRerankDisabled()) log("QMD_RERANK=off: reranking disabled; rerank:true is ignored and results keep fused RRF order");
+  if (isExpandDisabled()) log("QMD_EXPAND=off: query expansion disabled; plain queries run as lex + vec of the query itself");
   if (originGuard.disabled) {
     log("Warning: QMD_ALLOWED_ORIGINS=* — DNS-rebinding protection is off. Only do this behind your own authenticating proxy.");
   } else if (!originGuard.enforceHost) {

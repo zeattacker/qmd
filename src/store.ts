@@ -75,6 +75,7 @@ import {
   type RerankDocument,
   type ILLMSession,
 } from "./llm.js";
+import { isExpandDisabled, isRerankDisabled, remoteChunking } from "./zexus-env.js";
 import type {
   NamedCollection,
   Collection,
@@ -4325,9 +4326,11 @@ async function chunkDocumentByTokensWithLlm(
 ): Promise<{ text: string; pos: number; tokens: number }[]> {
   if (llm.embedModelName?.startsWith("remote-openai:")) {
     signal?.throwIfAborted();
-    // Fixed remote format v1: the existing surrogate-safe character chunker,
-    // never a local tokenizer or token-truncation pass. Tokens are estimates.
-    return chunkDocument(content, CHUNK_SIZE_CHARS, CHUNK_OVERLAP_CHARS, CHUNK_WINDOW_CHARS)
+    // Remote format v1: the existing surrogate-safe character chunker, never a
+    // local tokenizer or token-truncation pass. Tokens are estimates. Zexus fork:
+    // size/overlap from QMD_EMBED_CHUNK_* (default 3600/540, part of the space id).
+    const { maxChars, overlapChars, windowChars } = remoteChunking();
+    return chunkDocument(content, maxChars, overlapChars, windowChars)
       .map(chunk => ({ ...chunk, tokens: Math.ceil(chunk.text.length / 4) }));
   }
   // Use moderate chars/token estimate (prose ~4, code ~2, mixed ~3)
@@ -5926,6 +5929,9 @@ function uniqueExpansions(expansions: ExpandedQuery[]): ExpandedQuery[] {
 }
 
 export async function expandQuery(query: string, model: string = DEFAULT_QUERY_MODEL, db: Database, llmOverride?: LlamaCpp): Promise<ExpandedQuery[]> {
+  // Zexus fork: QMD_EXPAND=off — no expansion model is called or loaded, and
+  // cached expansions are not replayed; the caller searches the query as given.
+  if (isExpandDisabled()) return [];
   // Check cache first — stored as JSON preserving types. Intent is
   // deliberately absent from both the cache key and the generation call:
   // feeding caller intent to the expansion model contaminates sub-queries
@@ -5982,6 +5988,10 @@ export function deleteExpansionCacheEntry(db: Database, query: string, model: st
 
 export async function rerank(query: string, documents: { file: string; text: string }[], model: string = DEFAULT_RERANK_MODEL, db: Database, intent?: string, llmOverride?: LlamaCpp, signal?: AbortSignal): Promise<{ file: string; score: number }[]> {
   signal?.throwIfAborted();
+  // Zexus fork: QMD_RERANK=off — refuse before any cache, network or GGUF work.
+  if (isRerankDisabled()) {
+    throw new Error("Reranking is disabled (QMD_RERANK=off); refusing to call or load a reranker");
+  }
   // Snapshot cache inputs too: caller mutation during HTTP must not change keys.
   documents = documents.map(doc => ({ file: doc.file, text: doc.text }));
   // Prepend intent to rerank query so the reranker scores with domain context
@@ -6962,7 +6972,11 @@ export async function hybridQuery(
   const filter = options?.filter;
   const explain = options?.explain ?? false;
   const intent = options?.intent;
-  const skipRerank = options?.skipRerank ?? false;
+  // Zexus fork: QMD_RERANK=off forces the RRF-only path for every caller.
+  const skipRerank = (options?.skipRerank ?? false) || isRerankDisabled();
+  // Zexus fork: an explicit candidateLimit above 20 deepens every retrieval arm
+  // to match; without it each arm keeps upstream's 20.
+  const armDepth = Math.max(20, options?.candidateLimit ?? 0);
   const hooks = options?.hooks;
 
   const rankedLists: RankedResult[][] = [];
@@ -6977,7 +6991,7 @@ export async function hybridQuery(
   // Pass collection and metadata filter directly into FTS query (filter at
   // SQL level, not post-hoc) — the strong-signal decision must be based only
   // on eligible documents.
-  const initialFts = store.searchFTS(query, 20, collection, filter);
+  const initialFts = store.searchFTS(query, armDepth, collection, filter);
   const topScore = initialFts[0]?.score ?? 0;
   const secondScore = initialFts[1]?.score ?? 0;
   const hasStrongSignal = !intent && initialFts.length > 0
@@ -7017,7 +7031,7 @@ export async function hybridQuery(
   // 3a: Run FTS for all lex expansions right away (no LLM needed)
   for (const q of expanded) {
     if (q.type === 'lex') {
-      const ftsResults = store.searchFTS(q.query, 20, collection, filter);
+      const ftsResults = store.searchFTS(q.query, armDepth, collection, filter);
       if (ftsResults.length > 0) {
         for (const r of ftsResults) docidMap.set(r.filepath, r.docid);
         rankedLists.push(ftsResults.map(r => ({
@@ -7059,7 +7073,7 @@ export async function hybridQuery(
       if (!embedding) continue;
 
       const vecResults = await store.searchVec(
-        vecQueries[i]!.text, embedModel, 20, collection,
+        vecQueries[i]!.text, embedModel, armDepth, collection,
         undefined, embedding, filter
       );
       signal?.throwIfAborted();
@@ -7397,7 +7411,10 @@ export async function structuredSearch(
   const candidateLimit = options?.candidateLimit ?? RERANK_CANDIDATE_LIMIT;
   const explain = options?.explain ?? false;
   const intent = options?.intent;
-  const skipRerank = options?.skipRerank ?? false;
+  // Zexus fork: QMD_RERANK=off forces the RRF-only path for every caller.
+  const skipRerank = (options?.skipRerank ?? false) || isRerankDisabled();
+  // Zexus fork: an explicit candidateLimit above 20 deepens every retrieval arm.
+  const armDepth = Math.max(20, options?.candidateLimit ?? 0);
   const hooks = options?.hooks;
 
   const collections = options?.collections;
@@ -7436,7 +7453,7 @@ export async function structuredSearch(
   // Step 1: Run FTS for all lex searches (sync, instant)
   for (const search of searches) {
     if (search.type === 'lex') {
-      const ftsResults = store.searchFTS(search.query, 20, collections, filter);
+      const ftsResults = store.searchFTS(search.query, armDepth, collections, filter);
       if (ftsResults.length > 0) {
         for (const r of ftsResults) docidMap.set(r.filepath, r.docid);
         rankedLists.push(ftsResults.map(r => ({
@@ -7476,7 +7493,7 @@ export async function structuredSearch(
         if (!embedding) continue;
 
         const vecResults = await store.searchVec(
-          vecSearches[i]!.query, embedModel, 20, collections,
+          vecSearches[i]!.query, embedModel, armDepth, collections,
           undefined, embedding, filter
         );
         signal?.throwIfAborted();
