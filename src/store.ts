@@ -6741,12 +6741,18 @@ export function extractSnippet(body: string, query: string, maxLen = 500, chunkP
   let searchBody = body;
   let lineOffset = 0;
 
+  // Slice boundaries never split a surrogate pair: a lone surrogate serializes
+  // as a bare \uD83D escape that strict JSON parsers (pydantic/jiter, serde)
+  // reject, which failed whole MCP responses (Zexus fork).
+  let contextStart = 0;
   if (chunkPos !== undefined && chunkPos >= 0) {
     // Search within the chunk region, with some padding for context
     // Use provided chunkLen or fall back to max chunk size (covers variable-length chunks)
     const searchLen = chunkLen || CHUNK_SIZE_CHARS;
-    const contextStart = Math.max(0, chunkPos - 100);
-    const contextEnd = Math.min(body.length, chunkPos + searchLen + 100);
+    contextStart = Math.max(0, chunkPos - 100);
+    if (isSurrogatePairBoundary(body, contextStart)) contextStart -= 1;
+    let contextEnd = Math.min(body.length, chunkPos + searchLen + 100);
+    if (isSurrogatePairBoundary(body, contextEnd)) contextEnd += 1;
     searchBody = body.slice(contextStart, contextEnd);
     if (contextStart > 0) {
       lineOffset = body.slice(0, contextStart).split('\n').length - 1;
@@ -6784,7 +6790,6 @@ export function extractSnippet(body: string, query: string, maxLen = 500, chunkP
     // match literally is most likely a tokenizer limitation (quoted phrases, FTS5
     // syntax, HYDE passages, semantic hits), so anchor on the chunk start rather
     // than disregarding the reranker's pick.
-    const contextStart = Math.max(0, chunkPos - 100);
     bestLine = chunkPos > contextStart
       ? searchBody.slice(0, chunkPos - contextStart).split('\n').length - 1
       : 0;
@@ -6801,7 +6806,11 @@ export function extractSnippet(body: string, query: string, maxLen = 500, chunkP
     return extractSnippet(body, query, maxLen, undefined, undefined, intent);
   }
 
-  if (snippetText.length > maxLen) snippetText = snippetText.substring(0, maxLen - 3) + "...";
+  if (snippetText.length > maxLen) {
+    let cut = maxLen - 3;
+    if (isSurrogatePairBoundary(snippetText, cut)) cut -= 1;
+    snippetText = snippetText.substring(0, cut) + "...";
+  }
 
   const absoluteStart = lineOffset + start + 1; // 1-indexed
   const snippetLineCount = snippetLines.length;
