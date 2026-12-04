@@ -76,6 +76,7 @@ import {
   type ILLMSession,
 } from "./llm.js";
 import { isExpandDisabled, isRerankDisabled, remoteChunking } from "./zexus-env.js";
+import { hybridRerankQuery, isRerankRemote, remoteRerankFor, remoteRerankOrder, structuredRerankQuery } from "./remote-rerank.js";
 import type {
   NamedCollection,
   Collection,
@@ -3336,6 +3337,8 @@ export type HybridQueryExplain = {
   };
   rerankScore: number;
   blendedScore: number;
+  /** Zexus fork: "remote" = QMD_RERANK=remote; rerankScore is the remote relevance score and the order is pure rerank (rrf.weight 0). */
+  rerankMode?: "remote";
 };
 
 /**
@@ -6003,9 +6006,12 @@ export function deleteExpansionCacheEntry(db: Database, query: string, model: st
 
 export async function rerank(query: string, documents: { file: string; text: string }[], model: string = DEFAULT_RERANK_MODEL, db: Database, intent?: string, llmOverride?: LlamaCpp, signal?: AbortSignal): Promise<{ file: string; score: number }[]> {
   signal?.throwIfAborted();
-  // Zexus fork: QMD_RERANK=off — refuse before any cache, network or GGUF work.
+  // Zexus fork: QMD_RERANK=off / remote — refuse before any cache, network or GGUF work.
   if (isRerankDisabled()) {
     throw new Error("Reranking is disabled (QMD_RERANK=off); refusing to call or load a reranker");
+  }
+  if (isRerankRemote()) {
+    throw new Error("Local reranking is disabled (QMD_RERANK=remote); refusing to load a GGUF reranker");
   }
   // Snapshot cache inputs too: caller mutation during HTTP must not change keys.
   documents = documents.map(doc => ({ file: doc.file, text: doc.text }));
@@ -6987,8 +6993,10 @@ export async function hybridQuery(
   const filter = options?.filter;
   const explain = options?.explain ?? false;
   const intent = options?.intent;
-  // Zexus fork: QMD_RERANK=off forces the RRF-only path for every caller.
-  const skipRerank = (options?.skipRerank ?? false) || isRerankDisabled();
+  // Zexus fork: QMD_RERANK=off forces the RRF-only path for every caller;
+  // QMD_RERANK=remote reorders that path's head with the remote cross-encoder.
+  const remoteRerank = remoteRerankFor(options?.skipRerank);
+  const skipRerank = (options?.skipRerank ?? false) || isRerankDisabled() || isRerankRemote();
   // Zexus fork: an explicit candidateLimit above 20 deepens every retrieval arm
   // to match; without it each arm keeps upstream's 20.
   const armDepth = Math.max(20, options?.candidateLimit ?? 0);
@@ -7160,9 +7168,9 @@ export async function hybridQuery(
   }
 
   if (skipRerank) {
-    // Skip LLM reranking — return candidates scored by RRF only
+    // Skip LLM reranking — return candidates scored by RRF only (Zexus: or remote rerank order)
     const seenFiles = new Set<string>();
-    const rrfResults = candidates
+    let rrfResults = candidates
       .map((cand, i) => {
         const chunkInfo = docChunkMap.get(cand.file);
         const bestIdx = chunkInfo?.bestIdx ?? 0;
@@ -7204,10 +7212,9 @@ export async function hybridQuery(
         if (seenFiles.has(r.file)) return false;
         seenFiles.add(r.file);
         return true;
-      })
-      .filter(r => r.score >= minScore)
-      .slice(0, limit);
-    const results = attachResultMetadata(store.db, rrfResults);
+      });
+    if (remoteRerank) rrfResults = await remoteRerankOrder(remoteRerank, hybridRerankQuery(query, intent), rrfResults, signal, hooks);
+    const results = attachResultMetadata(store.db, rrfResults.filter(r => r.score >= minScore).slice(0, limit));
     signal?.throwIfAborted();
     return results;
   }
@@ -7426,8 +7433,10 @@ export async function structuredSearch(
   const candidateLimit = options?.candidateLimit ?? RERANK_CANDIDATE_LIMIT;
   const explain = options?.explain ?? false;
   const intent = options?.intent;
-  // Zexus fork: QMD_RERANK=off forces the RRF-only path for every caller.
-  const skipRerank = (options?.skipRerank ?? false) || isRerankDisabled();
+  // Zexus fork: QMD_RERANK=off forces the RRF-only path for every caller;
+  // QMD_RERANK=remote reorders that path's head with the remote cross-encoder.
+  const remoteRerank = remoteRerankFor(options?.skipRerank);
+  const skipRerank = (options?.skipRerank ?? false) || isRerankDisabled() || isRerankRemote();
   // Zexus fork: an explicit candidateLimit above 20 deepens every retrieval arm.
   const armDepth = Math.max(20, options?.candidateLimit ?? 0);
   const hooks = options?.hooks;
@@ -7574,9 +7583,9 @@ export async function structuredSearch(
   }
 
   if (skipRerank) {
-    // Skip LLM reranking — return candidates scored by RRF only
+    // Skip LLM reranking — return candidates scored by RRF only (Zexus: or remote rerank order)
     const seenFiles = new Set<string>();
-    const rrfResults = candidates
+    let rrfResults = candidates
       .map((cand, i) => {
         const chunkInfo = docChunkMap.get(cand.file);
         const bestIdx = chunkInfo?.bestIdx ?? 0;
@@ -7618,10 +7627,9 @@ export async function structuredSearch(
         if (seenFiles.has(r.file)) return false;
         seenFiles.add(r.file);
         return true;
-      })
-      .filter(r => r.score >= minScore)
-      .slice(0, limit);
-    const results = attachResultMetadata(store.db, rrfResults);
+      });
+    if (remoteRerank) rrfResults = await remoteRerankOrder(remoteRerank, structuredRerankQuery(searches, intent), rrfResults, signal, hooks);
+    const results = attachResultMetadata(store.db, rrfResults.filter(r => r.score >= minScore).slice(0, limit));
     signal?.throwIfAborted();
     return results;
   }

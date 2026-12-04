@@ -7,6 +7,9 @@
  * - QMD_RERANK=off   no reranker is ever called or loaded (CLI, SDK, MCP, HTTP);
  *                    results keep their fused RRF order and the MCP `rerank`
  *                    argument defaults to false and is ignored when true.
+ * - QMD_RERANK=remote the fused list's head is reordered by a remote
+ *                    cross-encoder and no local reranker is loaded; see
+ *                    src/remote-rerank.ts for the QMD_RERANK_* contract.
  * - QMD_EXPAND=off   no query-expansion model is ever called or loaded; a plain
  *                    query runs as its own lex + vec search.
  * - QMD_EMBED_CHUNK_CHARS / QMD_EMBED_CHUNK_OVERLAP_CHARS

@@ -2,7 +2,7 @@
 # Zexus QMD image: tobi/qmd v2.9.0 + the dev-v2.9.0-zexus patches, CPU-only, slim.
 # Build (repo root as context):
 #   docker buildx build --platform linux/arm64 --build-arg QMD_COMMIT=$(git rev-parse --short HEAD) \
-#     -f zexus/Dockerfile --load -t zexus-qmd-trial:2.9.0-z1 .
+#     -f zexus/Dockerfile --load -t zexus-qmd-trial:2.9.0-z2 .
 # The image is only produced when test/zexus-fork.test.ts passes (stage `test`).
 
 FROM node:24-bookworm-slim AS toolchain
@@ -38,11 +38,12 @@ RUN npm i -g --no-fund --no-audit /tmp/tobilu-qmd-2.9.0.tgz
 FROM node:24-bookworm-slim
 ARG QMD_COMMIT=unknown
 LABEL org.opencontainers.image.source="https://github.com/zeattacker/qmd" \
-      org.opencontainers.image.version="2.9.0-z1" \
+      org.opencontainers.image.version="2.9.0-z2" \
       org.opencontainers.image.revision="$QMD_COMMIT" \
       com.zexus.qmd.branch="dev-v2.9.0-zexus"
 COPY --from=install /usr/local/lib/node_modules/@tobilu/qmd /app
-# Zexus defaults: no reranker and no expansion model, ever. Chunking and embed
+# Zexus defaults: no local reranker and no expansion model, ever. A container may
+# set QMD_RERANK=remote + QMD_RERANK_URL to rerank with the zexus-rerank service. Chunking and embed
 # format are set per container (QMD_EMBED_CHUNK_CHARS, QMD_EMBED_FORMAT): they
 # define the vector space, so they belong next to models.embed, not in the image.
 ENV HOME=/home/node QMD_RERANK=off QMD_EXPAND=off

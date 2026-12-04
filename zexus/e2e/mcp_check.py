@@ -25,6 +25,10 @@ async def main():
                     print("call FAILED", type(e).__name__, str(e)[:160]); bad += 1
             res = await s.call_tool("query", {"query": "zxqterm laporan", "limit": 5, "rerank": True})
             print("plain query + rerank:true", "isError", res.isError, "results", len((res.structuredContent or {}).get("results", [])))
+            # Hermes agents pass rerank:false; under QMD_RERANK=remote the server reranks anyway.
+            res = await s.call_tool("query", {"searches": [{"type": "lex", "query": "laporan"}], "limit": 5, "rerank": False})
+            scores = [round(x["score"], 3) for x in (res.structuredContent or {}).get("results", [])]
+            print("lex + rerank:false", "isError", res.isError, "scores", scores)
             print(f"SUMMARY ok={ok} failed={bad}")
 
 asyncio.run(asyncio.wait_for(main(), 120))

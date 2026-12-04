@@ -2942,7 +2942,13 @@ function outputResults(results: OutputRow[], query: string, opts: OutputOptions)
 
         console.log(`${c.dim}Explain: fts=[${ftsScores}] vec=[${vecScores}]${c.reset}`);
         console.log(`${c.dim}  RRF: total=${formatExplainNumber(explain.rrf.totalScore)} base=${formatExplainNumber(explain.rrf.baseScore)} bonus=${formatExplainNumber(explain.rrf.topRankBonus)} rank=${explain.rrf.rank}${c.reset}`);
-        console.log(`${c.dim}  Blend: ${Math.round(explain.rrf.weight * 100)}%*${formatExplainNumber(explain.rrf.positionScore)} + ${Math.round((1 - explain.rrf.weight) * 100)}%*${formatExplainNumber(explain.rerankScore)} = ${formatExplainNumber(explain.blendedScore)}${c.reset}`);
+        if (explain.rerankMode === "remote") {
+          console.log(explain.rrf.weight === 0
+            ? `${c.dim}  Rerank (remote): score=${formatExplainNumber(explain.rerankScore)} (pure rerank order, no RRF blend)${c.reset}`
+            : `${c.dim}  Rerank (remote): beyond QMD_RERANK_TOP_N, kept in RRF order, score=${formatExplainNumber(explain.blendedScore)}${c.reset}`);
+        } else {
+          console.log(`${c.dim}  Blend: ${Math.round(explain.rrf.weight * 100)}%*${formatExplainNumber(explain.rrf.positionScore)} + ${Math.round((1 - explain.rrf.weight) * 100)}%*${formatExplainNumber(explain.rerankScore)} = ${formatExplainNumber(explain.blendedScore)}${c.reset}`);
+        }
         if (contribSummary.length > 0) {
           console.log(`${c.dim}  Top RRF contributions: ${contribSummary}${c.reset}`);
         }
@@ -4224,7 +4230,13 @@ function collectEnvironmentOverrides(activeModels: { embed: string; generate: st
   add("QMD_EMBED_PARALLELISM", "overrides embedding parallel context count; too high can exhaust RAM/VRAM");
   add("QMD_EXPAND_CONTEXT_SIZE", "overrides query expansion context size; larger values use more memory");
   add("QMD_RERANK_CONTEXT_SIZE", "overrides reranker context size; larger values use more memory");
-  add("QMD_RERANK", "off/false/0 disables reranking everywhere (CLI, SDK, MCP, HTTP): results keep fused RRF order and no reranker is called or loaded");
+  add("QMD_RERANK", "off/false/0 disables reranking everywhere (CLI, SDK, MCP, HTTP): results keep fused RRF order and no reranker is called or loaded; remote reranks the top of the fused list with QMD_RERANK_URL (pure rerank order, RRF order on any failure) and never loads a local reranker");
+  add("QMD_RERANK_URL", "QMD_RERANK=remote: required base URL of a /v1/rerank server (TEI/Jina/llama.cpp shape); /v1/rerank is appended");
+  add("QMD_RERANK_MODEL_NAME", "QMD_RERANK=remote: string sent as `model` (default empty)");
+  add("QMD_RERANK_TOP_N", "QMD_RERANK=remote: fused results reranked, 1..64 (default 30); later results follow in RRF order");
+  add("QMD_RERANK_TIMEOUT_MS", "QMD_RERANK=remote: per-call timeout, 100..120000 (default 8000); on timeout results keep RRF order");
+  add("QMD_RERANK_DOC_CHARS", "QMD_RERANK=remote: characters per document sent (title, path, best chunk), 200..16000 (default 2400)");
+  add("QMD_RERANK_HONOR_CALLER", "QMD_RERANK=remote: 1 lets a caller's rerank:false / --no-rerank keep RRF order; unset, the server always reranks");
   add("QMD_EXPAND", "off/false/0 disables query expansion everywhere: plain queries run as lex + vec of the query itself and no generation model is loaded");
   add("QMD_EMBED_CHUNK_CHARS", "remote embedding chunk size in characters (default 3600); part of the vector space id, so a change needs `qmd embed -f`");
   add("QMD_EMBED_CHUNK_OVERLAP_CHARS", "remote embedding chunk overlap in characters (default 15% of the chunk size); part of the vector space id");

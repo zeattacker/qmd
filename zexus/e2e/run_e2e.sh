@@ -3,12 +3,15 @@
 # OpenAI-compatible embedder on the host, and the Hermes MCP client (mcp==1.26.0).
 #   PY=<python with mcp==1.26.0> zexus/e2e/run_e2e.sh <stock-image> <fork-image>
 # Stock fails with "Error parsing SSE message" (lone surrogate in a snippet) and hangs;
-# the fork answers every call and downloads no GGUF.
+# the fork answers every call and downloads no GGUF. The QMD_RERANK=remote runs use a fake
+# /v1/rerank on the host: rerank:false calls are still reranked (server policy), and with the
+# reranker down every call still answers in RRF order.
 set -u
 S=$(cd "$(dirname "$0")" && pwd); D=${QMDZ_E2E_DIR:-/tmp/qmdz-e2e}; PY=${PY:-python3}
-STOCK=${1:-zexus-qmd-trial:2.9.0}; FORK=${2:-zexus-qmd-trial:2.9.0-z1}
+STOCK=${1:-zexus-qmd-trial:2.9.0}; FORK=${2:-zexus-qmd-trial:2.9.0-z2}
 mkdir -p $D && python3 $S/make_corpus.py $D/corpus/syn
-python3 $S/fake_embed.py 18000 & EMBED=$!; trap 'kill $EMBED' EXIT; sleep 1
+python3 $S/fake_embed.py 18000 & EMBED=$!; python3 $S/fake_rerank.py 18001 & RERANK=$!
+trap 'kill $EMBED $RERANK' EXIT; sleep 1
 
 run() {  # name image port extra-docker-args...
   local name=$1 img=$2 port=$3; shift 3
@@ -36,10 +39,15 @@ YML
   echo "-- mcp 1.26 client vs $name"
   timeout 150 $PY $S/mcp_check.py http://127.0.0.1:$port/mcp 2>&1 | grep -vE "^\s|Traceback|^pydantic|For further" | cut -c1-220
   echo "-- models dir: $(docker exec qmdz-$name sh -c 'ls /home/node/.cache/qmd/models 2>/dev/null | wc -l') files"
-  docker logs qmdz-$name 2>&1 | grep -E "QMD_RERANK|QMD_EXPAND" | head -2
+  echo "-- fake reranker: $(curl -s http://127.0.0.1:18001/)"
+  docker logs qmdz-$name 2>&1 | grep -E "QMD_RERANK|QMD_EXPAND|rerank remote" | sort | uniq -c | sed -E 's/ms=[0-9]+/ms=N/' | head -6
   docker rm -f qmdz-$name >/dev/null; docker volume rm -f qmdz-$name-cache >/dev/null
 }
 echo "=== stock $STOCK"; run stock $STOCK 18283
 echo "=== fork $FORK (defaults)"; run z1 $FORK 18284
 echo "=== fork $FORK QMD_EMBED_CHUNK_CHARS=1800 QMD_EMBED_FORMAT=nomic"
 run z1fine $FORK 18285 -e QMD_EMBED_CHUNK_CHARS=1800 -e QMD_EMBED_FORMAT=nomic
+echo "=== fork $FORK QMD_RERANK=remote (fake reranker up)"
+run z2remote $FORK 18286 -e QMD_RERANK=remote -e QMD_RERANK_URL=http://host.docker.internal:18001
+echo "=== fork $FORK QMD_RERANK=remote (reranker down: RRF fallback)"
+run z2down $FORK 18287 -e QMD_RERANK=remote -e QMD_RERANK_URL=http://host.docker.internal:18009 -e QMD_RERANK_TIMEOUT_MS=2000

@@ -39,6 +39,7 @@ import {
 import { getConfigPath, loadConfig } from "../collections.js";
 import { DEFAULT_EMBED_MODEL_URI, DEFAULT_GENERATE_MODEL_URI, DEFAULT_RERANK_MODEL_URI } from "../llm.js";
 import { isExpandDisabled, isRerankDisabled } from "../zexus-env.js";
+import { isRerankRemote, remoteRerankConfig, rerankHonorsCaller } from "../remote-rerank.js";
 import { decideLocalConfigGate, type SensitiveSnapshot } from "../trust.js";
 import { formatMetadataKeySummaries } from "../metadata-format.js";
 import { enableProductionMode } from "../store.js";
@@ -272,8 +273,18 @@ async function createMcpServer(store: QMDStore, inflight?: InflightGate): Promis
 
   // Pre-fetch default collection names for search tools
   const defaultCollectionNames = await store.getDefaultCollectionNames();
-  // Zexus fork: QMD_RERANK=off / QMD_EXPAND=off change the tool contract the agent reads.
+  // Zexus fork: QMD_RERANK=off|remote / QMD_EXPAND=off change the tool contract the agent reads.
   const rerankDisabled = isRerankDisabled();
+  const rerankRemote = isRerankRemote();
+  if (rerankRemote) remoteRerankConfig(); // a misconfigured remote reranker fails here, not per query
+  const rerankDescription = rerankDisabled
+    ? "Ignored: reranking is disabled on this server (QMD_RERANK=off); results keep fused RRF order."
+    : rerankRemote && !rerankHonorsCaller()
+      ? "Ignored: this server always reranks results with its cross-encoder (server policy, QMD_RERANK=remote), " +
+        "including when rerank:false is passed. No need to set it."
+      : rerankRemote
+        ? "Rerank results with the server's cross-encoder (default: true). false keeps fused RRF order."
+        : "Rerank results using LLM (default: true). Set to false for faster results on CPU-only machines.";
   const expandDisabled = isExpandDisabled();
 
   // ---------------------------------------------------------------------------
@@ -433,11 +444,7 @@ Intent-aware lex (C++ performance, not sports):
         intent: z.string().optional().describe(
           "Background context to disambiguate the query. Example: query='performance', intent='web page load times and Core Web Vitals'. Does not search on its own."
         ),
-        rerank: z.boolean().optional().default(!rerankDisabled).describe(
-          rerankDisabled
-            ? "Ignored: reranking is disabled on this server (QMD_RERANK=off); results keep fused RRF order."
-            : "Rerank results using LLM (default: true). Set to false for faster results on CPU-only machines."
-        ),
+        rerank: z.boolean().optional().default(!rerankDisabled).describe(rerankDescription),
       }),
     },
     track(async ({ query, searches, limit, minScore, candidateLimit, collections, filter, intent, rerank }, ctx) => {
@@ -2416,6 +2423,12 @@ export async function startMcpHttpServer(
 
   log(`QMD MCP server listening on http://${host}:${actualPort}/mcp`);
   if (isRerankDisabled()) log("QMD_RERANK=off: reranking disabled; rerank:true is ignored and results keep fused RRF order");
+  if (isRerankRemote()) {
+    const rr = remoteRerankConfig();
+    log(`QMD_RERANK=remote: reranking via ${rr.host} (top ${rr.topN}, ${rr.docChars} chars/doc, timeout ${rr.timeoutMs} ms, pure rerank order); ` +
+      (rerankHonorsCaller() ? "caller rerank:false is honoured" : "caller rerank:false is ignored (server policy)") +
+      "; no local reranker is loaded");
+  }
   if (isExpandDisabled()) log("QMD_EXPAND=off: query expansion disabled; plain queries run as lex + vec of the query itself");
   if (originGuard.disabled) {
     log("Warning: QMD_ALLOWED_ORIGINS=* — DNS-rebinding protection is off. Only do this behind your own authenticating proxy.");
