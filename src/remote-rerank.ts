@@ -11,12 +11,26 @@
  * - QMD_RERANK_TOP_N           head of the fused list reranked, 1..64 (default 30)
  * - QMD_RERANK_TIMEOUT_MS      per call, 100..120000 (default 8000)
  * - QMD_RERANK_DOC_CHARS       per document text, 200..16000 (default 2400)
+ * - QMD_RERANK_FUSION=pure|rrf order of the reranked head (default pure):
+ *                              pure = relevance_score descending; rrf =
+ *                              1/(60+rrfRank) + 1/(60+rerankRank) descending,
+ *                              ranks 1-based within the head, ties to the
+ *                              better rerank rank
  * - QMD_RERANK_HONOR_CALLER=1  a caller's rerank:false keeps RRF order; unset,
  *                              the server policy wins and rerank:false is ignored
  *
  * Logs carry counts and timings only, never query or document text.
  */
 import type { ExpandedQuery } from "./store.js";
+
+export type RerankFusion = "pure" | "rrf";
+
+export function rerankFusion(env: NodeJS.ProcessEnv = process.env): RerankFusion {
+  const raw = env.QMD_RERANK_FUSION?.trim().toLowerCase();
+  if (!raw || raw === "pure") return "pure";
+  if (raw === "rrf") return "rrf";
+  throw new Error(`QMD_RERANK_FUSION must be pure or rrf, got "${env.QMD_RERANK_FUSION}"`);
+}
 
 export type RemoteRerankConfig = Readonly<{
   url: string;          // full endpoint: <base>/v1/rerank
@@ -25,6 +39,7 @@ export type RemoteRerankConfig = Readonly<{
   topN: number;
   timeoutMs: number;
   docChars: number;
+  fusion: RerankFusion;
 }>;
 
 export function isRerankRemote(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -64,6 +79,7 @@ export function remoteRerankConfig(env: NodeJS.ProcessEnv = process.env): Remote
     topN: boundedInt(env, "QMD_RERANK_TOP_N", 30, 1, 64),
     timeoutMs: boundedInt(env, "QMD_RERANK_TIMEOUT_MS", 8000, 100, 120_000),
     docChars: boundedInt(env, "QMD_RERANK_DOC_CHARS", 2400, 200, 16_000),
+    fusion: rerankFusion(env),
   });
 }
 
@@ -206,7 +222,7 @@ async function fetchScores(config: RemoteRerankConfig, query: string, documents:
   return scores as number[];
 }
 
-type RerankableExplain = { rerankScore: number; blendedScore: number; rerankMode?: "remote"; rrf: { weight: number } };
+type RerankableExplain = { rerankScore: number; blendedScore: number; rerankMode?: "remote"; rerankFusion?: RerankFusion; rrf: { weight: number } };
 export type RemoteRerankable = {
   file: string;
   title: string;
@@ -223,11 +239,13 @@ export type RemoteRerankHooks = {
 
 /**
  * `items` are unique files in fused RRF order. The first `topN` are scored and
- * ordered by relevance_score descending (ties keep RRF order); their `score`
- * becomes the relevance score. The rest follow in RRF order, their score capped
- * at the lowest head score so scores never increase down the list. On any
- * failure `items` is returned unchanged (RRF scores); only the caller's own
- * abort propagates.
+ * ordered by QMD_RERANK_FUSION: pure = relevance_score descending (ties keep RRF
+ * order); rrf = 1/(60+rrfRank) + 1/(60+rerankRank) descending (ranks 1-based
+ * within the head; ties to the better rerank rank). Their `score` becomes the
+ * relevance score in both modes (so under rrf it need not decrease down the
+ * list). The rest follow in RRF order, their score capped at the lowest head
+ * score. On any failure `items` is returned unchanged (RRF scores); only the
+ * caller's own abort propagates.
  */
 export async function remoteRerankOrder<T extends RemoteRerankable>(
   config: RemoteRerankConfig,
@@ -255,15 +273,26 @@ export async function remoteRerankOrder<T extends RemoteRerankable>(
   hooks?.onRerankDone?.(ms);
   logLine(`rerank remote docs=${head.length} ms=${ms}`);
 
-  const order = head.map((_, i) => i).sort((a, b) => scores[b]! - scores[a]! || a - b);
+  const byScore = head.map((_, i) => i).sort((a, b) => scores[b]! - scores[a]! || a - b);
+  const rerankRank = new Array<number>(head.length);
+  byScore.forEach((i, rank) => { rerankRank[i] = rank + 1; });
+  // i is the 0-based RRF position within the head.
+  const fused = (i: number) => 1 / (60 + i + 1) + 1 / (60 + rerankRank[i]!);
+  const order = config.fusion === "pure"
+    ? byScore
+    : head.map((_, i) => i).sort((a, b) => fused(b) - fused(a) || rerankRank[a]! - rerankRank[b]!);
   const floor = Math.min(...scores);
   const reranked = order.map(i => {
     const item = head[i]!;
-    return {
-      ...item,
-      score: scores[i]!,
-      ...(item.explain ? { explain: { ...item.explain, rerankMode: "remote" as const, rerankScore: scores[i]!, blendedScore: scores[i]!, rrf: { ...item.explain.rrf, weight: 0 } } } : {}),
-    };
+    const explain = item.explain ? {
+      ...item.explain,
+      rerankMode: "remote" as const,
+      rerankFusion: config.fusion,
+      rerankScore: scores[i]!,
+      blendedScore: config.fusion === "pure" ? scores[i]! : fused(i),
+      rrf: { ...item.explain.rrf, weight: config.fusion === "pure" ? 0 : 0.5 },
+    } : undefined;
+    return { ...item, score: scores[i]!, ...(explain ? { explain } : {}) };
   });
   const tail = items.slice(head.length).map(item => {
     const score = Math.min(item.score, floor);

@@ -4,7 +4,7 @@
 
 ### Added
 
-- Zexus fork: `QMD_RERANK=remote` reranks the head of the fused list (`QMD_RERANK_TOP_N`, default 30) with a `/v1/rerank` cross-encoder at `QMD_RERANK_URL`, in pure rerank order with the relevance score as `score`; later results follow in RRF order, and any reranker failure returns RRF order. The server policy overrides a caller's `rerank:false` unless `QMD_RERANK_HONOR_CALLER=1`. No local reranker is loaded in this mode.
+- Zexus fork: `QMD_RERANK=remote` reranks the head of the fused list (`QMD_RERANK_TOP_N`, default 30) with a `/v1/rerank` cross-encoder at `QMD_RERANK_URL`, in pure rerank order (or, with `QMD_RERANK_FUSION=rrf`, by 1/(60+rrfRank) + 1/(60+rerankRank)) with the relevance score as `score`; later results follow in RRF order, and any reranker failure returns RRF order. The server policy overrides a caller's `rerank:false` unless `QMD_RERANK_HONOR_CALLER=1`. No local reranker is loaded in this mode.
 
 ### Fixed
 

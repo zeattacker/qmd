@@ -20,7 +20,7 @@ import { remoteRerankConfig, remoteRerankDocText, resetRemoteRerankLogThrottle }
 
 const ZEXUS_ENV = [
   "QMD_RERANK", "QMD_EXPAND", "QMD_EMBED_CHUNK_CHARS", "QMD_EMBED_CHUNK_OVERLAP_CHARS", "QMD_EMBED_FORMAT",
-  "QMD_RERANK_URL", "QMD_RERANK_MODEL_NAME", "QMD_RERANK_TOP_N", "QMD_RERANK_TIMEOUT_MS", "QMD_RERANK_DOC_CHARS", "QMD_RERANK_HONOR_CALLER",
+  "QMD_RERANK_URL", "QMD_RERANK_MODEL_NAME", "QMD_RERANK_TOP_N", "QMD_RERANK_TIMEOUT_MS", "QMD_RERANK_DOC_CHARS", "QMD_RERANK_HONOR_CALLER", "QMD_RERANK_FUSION",
 ];
 const savedEnv = Object.fromEntries(ZEXUS_ENV.map(k => [k, process.env[k]]));
 afterEach(() => {
@@ -255,9 +255,26 @@ describe("QMD_RERANK=remote (fake /v1/rerank server; CI=true: any local LLM call
     expect(results.slice(0, 5).map(r => r.score)).toEqual(head.map(i => i / 100));
     expect(results.slice(5).map(r => r.file)).toEqual(base.slice(5, 10).map(r => r.file));
     for (let i = 1; i < results.length; i++) expect(results[i]!.score).toBeLessThanOrEqual(results[i - 1]!.score);
-    expect(results[0]!.explain).toMatchObject({ rerankMode: "remote", rerankScore: head[0]! / 100, rrf: { weight: 0 } });
+    expect(results[0]!.explain).toMatchObject({ rerankMode: "remote", rerankFusion: "pure", rerankScore: head[0]! / 100, rrf: { weight: 0 } });
     // Each document is title + display path + best chunk, capped at QMD_RERANK_DOC_CHARS.
     expect(requests[0]!.documents[0]).toMatch(/^Note \d+\n.*note-\d+\.md\n/);
+  });
+
+  test("QMD_RERANK_FUSION=rrf orders the head by 1/(60+rrfRank) + 1/(60+rerankRank), ties to the better rerank rank", async () => {
+    const base = await rrfBaseline();
+    process.env.QMD_RERANK_FUSION = "rrf";
+    const results = await store.search(lex({ explain: true }));
+    const head = base.slice(0, 5).map(r => noteNumber(r.title));
+    const rerankRank = new Map([...head].sort((a, b) => b - a).map((n, i) => [n, i + 1]));
+    const fused = (n: number) => 1 / (60 + head.indexOf(n) + 1) + 1 / (60 + rerankRank.get(n)!);
+    const expected = [...head].sort((a, b) => fused(b) - fused(a) || rerankRank.get(a)! - rerankRank.get(b)!);
+    // The fake reranker reverses the BM25 head, so rrf ranks are symmetric: [5,1,4,2,3] by RRF position.
+    expect(expected).toEqual([4, 0, 3, 1, 2].map(i => head[i]!));
+    expect(results.slice(0, 5).map(r => noteNumber(r.title))).toEqual(expected);
+    expect(results.slice(0, 5).map(r => r.score)).toEqual(expected.map(n => n / 100));
+    expect(results.slice(5).map(r => r.file)).toEqual(base.slice(5, 10).map(r => r.file));
+    expect(results[0]!.explain).toMatchObject({ rerankMode: "remote", rerankFusion: "rrf", blendedScore: fused(expected[0]!) });
+    expect(results[5]!.explain!.rerankFusion).toBeUndefined();
   });
 
   test("plain query (hybridQuery) is reranked the same way", async () => {
@@ -333,7 +350,10 @@ describe("QMD_RERANK=remote (fake /v1/rerank server; CI=true: any local LLM call
     process.env.QMD_RERANK_URL = "http://user:pw@rerank:8080";
     expect(() => remoteRerankConfig()).toThrow(/without credentials/);
     process.env.QMD_RERANK_URL = "http://zexus-rerank:8080/";
-    expect(remoteRerankConfig()).toMatchObject({ url: "http://zexus-rerank:8080/v1/rerank", host: "zexus-rerank:8080", topN: 5, timeoutMs: 8000, docChars: 2400 });
+    expect(remoteRerankConfig()).toMatchObject({ url: "http://zexus-rerank:8080/v1/rerank", host: "zexus-rerank:8080", topN: 5, timeoutMs: 8000, docChars: 2400, fusion: "pure" });
+    process.env.QMD_RERANK_FUSION = "blend";
+    expect(() => remoteRerankConfig()).toThrow(/QMD_RERANK_FUSION/);
+    delete process.env.QMD_RERANK_FUSION;
     process.env.QMD_RERANK_TOP_N = "65";
     expect(() => remoteRerankConfig()).toThrow(/QMD_RERANK_TOP_N/);
     await expect(store.internal.rerank("q", [{ file: "a", text: "b" }])).rejects.toThrow(/QMD_RERANK=remote/);

@@ -3337,8 +3337,10 @@ export type HybridQueryExplain = {
   };
   rerankScore: number;
   blendedScore: number;
-  /** Zexus fork: "remote" = QMD_RERANK=remote; rerankScore is the remote relevance score and the order is pure rerank (rrf.weight 0). */
+  /** Zexus fork: "remote" = QMD_RERANK=remote; rerankScore is the remote relevance score. */
   rerankMode?: "remote";
+  /** Zexus fork: set on remotely reranked results only (QMD_RERANK_FUSION); under rrf, blendedScore is 1/(60+rrfRank) + 1/(60+rerankRank). */
+  rerankFusion?: "pure" | "rrf";
 };
 
 /**

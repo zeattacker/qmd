@@ -2425,7 +2425,7 @@ export async function startMcpHttpServer(
   if (isRerankDisabled()) log("QMD_RERANK=off: reranking disabled; rerank:true is ignored and results keep fused RRF order");
   if (isRerankRemote()) {
     const rr = remoteRerankConfig();
-    log(`QMD_RERANK=remote: reranking via ${rr.host} (top ${rr.topN}, ${rr.docChars} chars/doc, timeout ${rr.timeoutMs} ms, pure rerank order); ` +
+    log(`QMD_RERANK=remote: reranking via ${rr.host} (top ${rr.topN}, ${rr.docChars} chars/doc, timeout ${rr.timeoutMs} ms, fusion ${rr.fusion}); ` +
       (rerankHonorsCaller() ? "caller rerank:false is honoured" : "caller rerank:false is ignored (server policy)") +
       "; no local reranker is loaded");
   }
