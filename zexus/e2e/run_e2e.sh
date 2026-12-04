@@ -40,7 +40,7 @@ YML
   timeout 150 $PY $S/mcp_check.py http://127.0.0.1:$port/mcp 2>&1 | grep -vE "^\s|Traceback|^pydantic|For further" | cut -c1-220
   echo "-- models dir: $(docker exec qmdz-$name sh -c 'ls /home/node/.cache/qmd/models 2>/dev/null | wc -l') files"
   echo "-- fake reranker: $(curl -s http://127.0.0.1:18001/)"
-  docker logs qmdz-$name 2>&1 | grep -E "QMD_RERANK|QMD_EXPAND|rerank remote" | sort | uniq -c | sed -E 's/ms=[0-9]+/ms=N/' | head -6
+  docker logs qmdz-$name 2>&1 | grep -E "QMD_RERANK|QMD_EXPAND|rerank remote" | sed -E 's/ms=[0-9]+/ms=N/' | sort | uniq -c | head -6
   docker rm -f qmdz-$name >/dev/null; docker volume rm -f qmdz-$name-cache >/dev/null
 }
 echo "=== stock $STOCK"; run stock $STOCK 18283
